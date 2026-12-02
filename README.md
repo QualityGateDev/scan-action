@@ -55,7 +55,8 @@ so the action can post its comment.
 
 | Input          | Default                | Description                                                                                          |
 | -------------- | ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `url`          | required               | HTTP or HTTPS address to scan. Its host must be one of the project's allowed domains.                |
+| `url`          | required for page scans | HTTP or HTTPS address to scan. Its host must be one of the project's allowed domains.               |
+| `http_benchmark` | none                 | JSON settings for an HTTP performance benchmark. Use a separate step without `url`. |
 | `api_key`      | none                   | Project API key. Optional for repositories connected through the GitHub App with `id-token: write`.  |
 | `bundle`       | `a11y`                 | `a11y`, `ada`, `seo`, `security`, `links`, `full`, `full-runtime`, `perf`, `geo`, `seo-deep`, or `secrets-exposure`. |
 | `fail_on`      | `critical=0,serious=0` | Limits, or `regression` to fail only on issues the pull request introduced.                          |

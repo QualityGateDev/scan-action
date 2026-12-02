@@ -203755,7 +203755,7 @@ const benchmarkKey = schemas_string()
 const milliseconds = schemas_number().nonnegative().max(600_000);
 const headerName = schemas_string().regex(/^[a-zA-Z0-9-]{1,64}$/);
 const metricName = schemas_string().regex(/^[a-zA-Z0-9_.-]{1,64}$/);
-const performance_benchmark_HttpBenchmarkConfigSchema = object({
+const HttpBenchmarkConfigSchema = object({
     name: benchmarkKey,
     environment: benchmarkKey,
     origin: schemas_string().refine((value) => {
@@ -203800,7 +203800,7 @@ const HttpBenchmarkSampleSchema = object({
 })
     .strict();
 const HttpBenchmarkReportSchema = object({
-    config: performance_benchmark_HttpBenchmarkConfigSchema,
+    config: HttpBenchmarkConfigSchema,
     samples: array(HttpBenchmarkSampleSchema).min(1).max(20),
 })
     .strict()
@@ -213168,7 +213168,71 @@ function imageChecks(loadLighthouse = () => loadBundledLighthouse()) {
     return new Map(BUILT_IN_CHECKS).set(PERFORMANCE_CHECK_ID, createPerformanceCheck({ loadLighthouse }));
 }
 //# sourceMappingURL=lighthouse.js.map
+;// CONCATENATED MODULE: ../runner/dist/http-benchmark.js
+
+
+
+
+
+function readHttpBenchmarkConfig(input, name) {
+    try {
+        const value = JSON.parse(input);
+        return HttpBenchmarkConfigSchema.parse(value);
+    }
+    catch {
+        throw new Error(`${name} must contain a valid HTTP benchmark JSON object.`);
+    }
+}
+async function runCiHttpBenchmark(config, options) {
+    const { context, apiKey, oidcToken, previewAuthentication, versions, ...transport } = options;
+    if (context.pr !== undefined) {
+        throw new Error('Run HTTP benchmarks from a separate branch workflow.');
+    }
+    const headers = new Headers(previewAuthentication?.headers);
+    const basic = previewAuthentication?.basic;
+    if (basic) {
+        headers.set('authorization', `Basic ${Buffer.from(`${basic.username}:${basic.password}`).toString('base64')}`);
+    }
+    const { authorization } = await prepareAuthorizedRun({
+        ...transport,
+        context,
+        inputs: {
+            apiKey,
+            bundle: 'perf',
+            failOn: DEFAULT_FAIL_ON,
+            httpBenchmark: true,
+            url: config.origin,
+            waitForUrl: false,
+            waitTimeoutMs: config.timeoutMs,
+        },
+        oidcToken,
+        backendCommentRequested: false,
+        versions: versions ?? { actionVersion: '0.0.0', engineVersion: '0.0.0' },
+    });
+    if (!authorization.allowed) {
+        throw new AuthorizationDeniedError(authorization.reason, 'perf');
+    }
+    if (!('uploadToken' in authorization) ||
+        !authorization.effectiveConfig.httpBenchmark) {
+        throw new Error('The QualityGate API did not authorize an HTTP benchmark.');
+    }
+    const report = await runHttpBenchmark(config, {
+        headers,
+        fetcher: transport.fetcher,
+    });
+    await uploadReport(authorization, [
+        {
+            checkId: 'performance',
+            issues: [],
+            httpBenchmark: report,
+        },
+    ], transport);
+    const summary = summarizeBenchmark(report);
+    return { complete: report.samples.length === summary.valid, summary };
+}
+//# sourceMappingURL=http-benchmark.js.map
 ;// CONCATENATED MODULE: ../runner/dist/index.js
+
 
 
 
@@ -213216,16 +213280,7 @@ function readRepositorySecurityInputs(environment = process.env) {
             : {}),
     };
 }
-function readActionInputs(environment = process.env) {
-    const waitTimeoutSeconds = Number(inputs_readInput(environment, 'wait_timeout', '120'));
-    if (!Number.isInteger(waitTimeoutSeconds) || waitTimeoutSeconds <= 0) {
-        throw new Error("Action input 'wait_timeout' must be a positive integer number of seconds.");
-    }
-    const url = inputs_readInput(environment, 'url');
-    const parsedUrl = new URL(url);
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        throw new Error("Action input 'url' must use HTTP or HTTPS.");
-    }
+function readActionCredentials(environment = process.env) {
     const apiKey = environment.INPUT_API_KEY?.trim();
     const previewAuthentication = preview_authentication_parsePreviewAuthentication({
         headers: environment.INPUT_PREVIEW_HEADERS,
@@ -213236,6 +213291,22 @@ function readActionInputs(environment = process.env) {
         password: 'preview_password',
         username: 'preview_username',
     }, (name, message) => new Error(`Action input '${name}' ${message}`));
+    return {
+        ...(apiKey ? { apiKey } : {}),
+        ...(previewAuthentication === undefined ? {} : { previewAuthentication }),
+    };
+}
+function readActionInputs(environment = process.env) {
+    const waitTimeoutSeconds = Number(inputs_readInput(environment, 'wait_timeout', '120'));
+    if (!Number.isInteger(waitTimeoutSeconds) || waitTimeoutSeconds <= 0) {
+        throw new Error("Action input 'wait_timeout' must be a positive integer number of seconds.");
+    }
+    const url = inputs_readInput(environment, 'url');
+    const parsedUrl = new URL(url);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        throw new Error("Action input 'url' must use HTTP or HTTPS.");
+    }
+    const credentials = readActionCredentials(environment);
     const actionError = (name, message) => new Error(`Action input '${name}' ${message}`);
     const bundle = contract_BundleIdSchema.parse(inputs_readInput(environment, 'bundle', 'a11y'));
     const optional = readOptionalScanInputs({
@@ -213256,12 +213327,11 @@ function readActionInputs(environment = process.env) {
         siteKey: 'site_key',
     }, actionError, bundle, fail_on_parseFailOn(inputs_readInput(environment, 'fail_on', 'critical=0,serious=0'), "Action input 'fail_on'"));
     return {
-        ...(apiKey ? { apiKey } : {}),
+        ...credentials,
         ...readRepositorySecurityInputs(environment),
         bundle,
         comment: parseBoolean(inputs_readInput(environment, 'comment', 'true'), 'comment'),
         ...optional,
-        ...(previewAuthentication === undefined ? {} : { previewAuthentication }),
         url,
         waitForUrl: parseBoolean(inputs_readInput(environment, 'wait_for_url', 'true'), 'wait_for_url'),
         waitTimeoutMs: waitTimeoutSeconds * 1_000,
@@ -213270,6 +213340,163 @@ function readActionInputs(environment = process.env) {
 
 ;// CONCATENATED MODULE: external "node:fs/promises"
 const promises_namespaceObject = require("node:fs/promises");
+// EXTERNAL MODULE: external "node:fs"
+var external_node_fs_ = __nccwpck_require__(3024);
+;// CONCATENATED MODULE: ./src/context.ts
+
+function requiredEnvironment(environment, name) {
+    const value = environment[name]?.trim();
+    if (!value)
+        throw new Error(`${name} is required in the GitHub Actions context.`);
+    return value;
+}
+function readBranchContext(environment) {
+    return {
+        branch: requiredEnvironment(environment, 'GITHUB_REF_NAME'),
+        commitSha: requiredEnvironment(environment, 'GITHUB_SHA'),
+        provider: 'github',
+        repo: requiredEnvironment(environment, 'GITHUB_REPOSITORY'),
+    };
+}
+function readGitHubBenchmarkContext(environment = process.env) {
+    const event = requiredEnvironment(environment, 'GITHUB_EVENT_NAME');
+    if (event !== 'schedule' &&
+        event !== 'workflow_dispatch' &&
+        event !== 'push') {
+        throw new Error('GitHub HTTP benchmarks support schedule, workflow_dispatch, and push events.');
+    }
+    return {
+        ...readBranchContext(environment),
+        ...(event === 'schedule' ? { trigger: 'scheduled' } : {}),
+    };
+}
+function readGitHubPullRequestContext(environment = process.env, readEvent = (path) => JSON.parse((0,external_node_fs_.readFileSync)(path, 'utf8'))) {
+    const event = requiredEnvironment(environment, 'GITHUB_EVENT_NAME');
+    // A push run reports the branch it ran on, which is what makes it usable as a
+    // baseline: the backend promotes a run only when its branch is the project's
+    // target branch, and a pull request run reports its head branch instead.
+    if (event === 'push') {
+        return readBranchContext(environment);
+    }
+    if (event === 'schedule') {
+        return {
+            ...readBranchContext(environment),
+            trigger: 'scheduled',
+        };
+    }
+    if (event !== 'pull_request') {
+        throw new Error('QualityGate supports pull_request, push, and schedule events only.');
+    }
+    const payload = readEvent(requiredEnvironment(environment, 'GITHUB_EVENT_PATH'));
+    const pr = payload.pull_request?.number ?? payload.number;
+    if (!Number.isInteger(pr) || Number(pr) <= 0) {
+        throw new Error('A pull request number is required in the GitHub event payload.');
+    }
+    return {
+        branch: requiredEnvironment(environment, 'GITHUB_HEAD_REF'),
+        commitSha: requiredEnvironment(environment, 'GITHUB_SHA'),
+        pr: Number(pr),
+        provider: 'github',
+        repo: requiredEnvironment(environment, 'GITHUB_REPOSITORY'),
+    };
+}
+
+;// CONCATENATED MODULE: ./src/oidc.ts
+/**
+ * What the token is issued for. The backend checks it, so a token minted for
+ * some other service cannot be replayed here, and a QualityGate token cannot be
+ * replayed anywhere else.
+ */
+const OIDC_AUDIENCE = 'https://api.qualitygate.dev';
+/**
+ * The Action self-reports its repository to `authorize`, so a leaked key copied
+ * into another repository can lie about where it is running (ADR-0011). A
+ * GitHub-signed OIDC token is the one claim of identity the workflow author
+ * cannot forge, which is what makes repo binding real rather than advisory.
+ *
+ * Returns `undefined` rather than throwing when no token is available. A
+ * workflow without `permissions: id-token: write` gets none, and every workflow
+ * written before this shipped is such a workflow; failing them would break
+ * working pipelines to add a check the backend does not yet insist on.
+ */
+async function requestOidcToken(options = {}) {
+    const environment = options.environment ?? process.env;
+    const requestUrl = environment.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
+    const requestToken = environment.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
+    if (!requestUrl || !requestToken)
+        return undefined;
+    const url = new URL(requestUrl);
+    url.searchParams.set('audience', options.audience ?? OIDC_AUDIENCE);
+    let response;
+    try {
+        response = await (options.fetcher ?? fetch)(url.toString(), {
+            headers: {
+                accept: 'application/json',
+                authorization: `Bearer ${requestToken}`,
+            },
+        });
+    }
+    catch {
+        // The identity endpoint is GitHub's, not ours, and it is not the thing
+        // being scanned. A scan that can still authorize should not be abandoned
+        // because an extra proof of identity could not be collected.
+        return undefined;
+    }
+    if (!response.ok)
+        return undefined;
+    try {
+        const body = await response.json();
+        const value = typeof body === 'object' && body !== null && 'value' in body
+            ? body.value
+            : undefined;
+        return typeof value === 'string' && value.trim().length > 0
+            ? value
+            : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+
+;// CONCATENATED MODULE: ./src/performance-benchmark.ts
+
+
+
+
+
+async function runGitHubHttpBenchmark(environment = process.env, transport = {}) {
+    if (environment.INPUT_URL?.trim() ||
+        readRepositorySecurityInputs(environment).repositorySecurity) {
+        throw new Error("Use 'http_benchmark' in its own QualityGate step.");
+    }
+    const config = readHttpBenchmarkConfig(environment.INPUT_HTTP_BENCHMARK ?? '', "Action input 'http_benchmark'");
+    const context = readGitHubBenchmarkContext(environment);
+    const credentials = readActionCredentials(environment);
+    const oidcToken = await requestOidcToken({
+        environment,
+        fetcher: transport.fetcher,
+    });
+    if (!oidcToken && (context.trigger === 'scheduled' || !credentials.apiKey)) {
+        throw new Error("Grant the workflow 'id-token: write' to authorize this HTTP benchmark.");
+    }
+    return runCiHttpBenchmark(config, {
+        ...transport,
+        ...credentials,
+        context,
+        oidcToken,
+    });
+}
+async function publishHttpBenchmark(result, summaryPath = process.env.GITHUB_STEP_SUMMARY) {
+    const { summary, complete } = result;
+    console.log(JSON.stringify(summary));
+    if (!summaryPath)
+        return;
+    const status = complete
+        ? `Median: ${summary.medianMs} ms (${summary.minMs}–${summary.maxMs} ms), across ${summary.valid} samples.`
+        : `Incomplete benchmark. Valid samples: ${summary.valid}.`;
+    await (0,promises_namespaceObject.appendFile)(summaryPath, `## HTTP performance benchmark\n\n${status}\n\n[QualityGate](https://app.qualitygate.dev/projects)\n`);
+}
+
 ;// CONCATENATED MODULE: ../security-engine/dist/discovery/languages.js
 
 const EXTENSIONS = {
@@ -214309,8 +214536,6 @@ function createBaselineClassifier(input) {
 //# sourceMappingURL=baseline.js.map
 // EXTERNAL MODULE: external "node:child_process"
 var external_node_child_process_ = __nccwpck_require__(1421);
-// EXTERNAL MODULE: external "node:fs"
-var external_node_fs_ = __nccwpck_require__(3024);
 ;// CONCATENATED MODULE: ../security-engine/dist/process.js
 
 
@@ -215346,63 +215571,6 @@ async function runPassiveScaCi(options) {
 
 
 //# sourceMappingURL=index.js.map
-;// CONCATENATED MODULE: ./src/oidc.ts
-/**
- * What the token is issued for. The backend checks it, so a token minted for
- * some other service cannot be replayed here, and a QualityGate token cannot be
- * replayed anywhere else.
- */
-const OIDC_AUDIENCE = 'https://api.qualitygate.dev';
-/**
- * The Action self-reports its repository to `authorize`, so a leaked key copied
- * into another repository can lie about where it is running (ADR-0011). A
- * GitHub-signed OIDC token is the one claim of identity the workflow author
- * cannot forge, which is what makes repo binding real rather than advisory.
- *
- * Returns `undefined` rather than throwing when no token is available. A
- * workflow without `permissions: id-token: write` gets none, and every workflow
- * written before this shipped is such a workflow; failing them would break
- * working pipelines to add a check the backend does not yet insist on.
- */
-async function requestOidcToken(options = {}) {
-    const environment = options.environment ?? process.env;
-    const requestUrl = environment.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
-    const requestToken = environment.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
-    if (!requestUrl || !requestToken)
-        return undefined;
-    const url = new URL(requestUrl);
-    url.searchParams.set('audience', options.audience ?? OIDC_AUDIENCE);
-    let response;
-    try {
-        response = await (options.fetcher ?? fetch)(url.toString(), {
-            headers: {
-                accept: 'application/json',
-                authorization: `Bearer ${requestToken}`,
-            },
-        });
-    }
-    catch {
-        // The identity endpoint is GitHub's, not ours, and it is not the thing
-        // being scanned. A scan that can still authorize should not be abandoned
-        // because an extra proof of identity could not be collected.
-        return undefined;
-    }
-    if (!response.ok)
-        return undefined;
-    try {
-        const body = await response.json();
-        const value = typeof body === 'object' && body !== null && 'value' in body
-            ? body.value
-            : undefined;
-        return typeof value === 'string' && value.trim().length > 0
-            ? value
-            : undefined;
-    }
-    catch {
-        return undefined;
-    }
-}
-
 ;// CONCATENATED MODULE: ./src/repository-security.ts
 
 
@@ -215485,53 +215653,6 @@ async function runStandaloneRepositorySecurity(options = {}) {
         throw new Error(`Repository dependency inventory did not complete with full coverage (${reasons.join(', ') || result.coverage.state}).`);
     }
     return result;
-}
-
-;// CONCATENATED MODULE: ./src/context.ts
-
-function requiredEnvironment(environment, name) {
-    const value = environment[name]?.trim();
-    if (!value)
-        throw new Error(`${name} is required in the GitHub Actions context.`);
-    return value;
-}
-function readGitHubPullRequestContext(environment = process.env, readEvent = (path) => JSON.parse((0,external_node_fs_.readFileSync)(path, 'utf8'))) {
-    const event = requiredEnvironment(environment, 'GITHUB_EVENT_NAME');
-    // A push run reports the branch it ran on, which is what makes it usable as a
-    // baseline: the backend promotes a run only when its branch is the project's
-    // target branch, and a pull request run reports its head branch instead.
-    if (event === 'push') {
-        return {
-            branch: requiredEnvironment(environment, 'GITHUB_REF_NAME'),
-            commitSha: requiredEnvironment(environment, 'GITHUB_SHA'),
-            provider: 'github',
-            repo: requiredEnvironment(environment, 'GITHUB_REPOSITORY'),
-        };
-    }
-    if (event === 'schedule') {
-        return {
-            branch: requiredEnvironment(environment, 'GITHUB_REF_NAME'),
-            commitSha: requiredEnvironment(environment, 'GITHUB_SHA'),
-            provider: 'github',
-            repo: requiredEnvironment(environment, 'GITHUB_REPOSITORY'),
-            trigger: 'scheduled',
-        };
-    }
-    if (event !== 'pull_request') {
-        throw new Error('QualityGate supports pull_request, push, and schedule events only.');
-    }
-    const payload = readEvent(requiredEnvironment(environment, 'GITHUB_EVENT_PATH'));
-    const pr = payload.pull_request?.number ?? payload.number;
-    if (!Number.isInteger(pr) || Number(pr) <= 0) {
-        throw new Error('A pull request number is required in the GitHub event payload.');
-    }
-    return {
-        branch: requiredEnvironment(environment, 'GITHUB_HEAD_REF'),
-        commitSha: requiredEnvironment(environment, 'GITHUB_SHA'),
-        pr: Number(pr),
-        provider: 'github',
-        repo: requiredEnvironment(environment, 'GITHUB_REPOSITORY'),
-    };
 }
 
 ;// CONCATENATED MODULE: ./src/readiness.ts
@@ -215977,7 +216098,15 @@ async function run_runQualityGate(options = {}) {
 
 
 
+
 async function main() {
+    if (process.env.INPUT_HTTP_BENCHMARK?.trim()) {
+        const result = await runGitHubHttpBenchmark();
+        await publishHttpBenchmark(result);
+        if (!result.complete)
+            process.exitCode = 1;
+        return;
+    }
     if (!process.env.INPUT_URL?.trim() &&
         readRepositorySecurityInputs().repositorySecurity) {
         await runStandaloneRepositorySecurity();

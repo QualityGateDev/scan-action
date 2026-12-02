@@ -7,7 +7,10 @@ inputs:
     description: Project-scoped QualityGate API key. Optional for a repository connected through the QualityGate GitHub App when the workflow grants id-token write.
     required: false
   url:
-    description: Preview URL to scan. Omit for a standalone repository security pilot scan.
+    description: Preview URL to scan. Omit for an HTTP benchmark or a standalone repository security pilot scan.
+    required: false
+  http_benchmark:
+    description: JSON configuration for an HTTP performance benchmark. Run in its own step without a browser or a preview URL.
     required: false
   bundle:
     description: Check bundle (a11y, ada, seo, security, links, full, full-runtime, perf, geo, seo-deep, or secrets-exposure). perf runs Lighthouse and installs it on first use; geo and seo-deep are analysed by the QualityGate service on paid plans.
