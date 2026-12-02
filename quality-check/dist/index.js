@@ -15340,7 +15340,7 @@ const ZodURL = /*@__PURE__*/ $constructor("ZodURL", (inst, def) => {
     ZodStringFormat.init(inst, def);
 });
 function url(params) {
-    return core._url(ZodURL, params);
+    return _url(ZodURL, params);
 }
 function httpUrl(params) {
     return _url(ZodURL, {
@@ -17168,6 +17168,7 @@ const AuthenticatedSessionViewSchema = object({
     user: UserSummarySchema,
     organizations: array(OrganizationSummarySchema).min(1),
     activeOrganizationId: schemas_string().uuid(),
+    repositorySecurityAvailable: literal(true).optional(),
 })
     .strict()
     .refine(({ activeOrganizationId, organizations }) => organizations.some(({ id }) => id === activeOrganizationId), {
@@ -17178,6 +17179,7 @@ const SessionViewSchema = discriminatedUnion('authenticated', [
     AnonymousSessionViewSchema,
     AuthenticatedSessionViewSchema,
 ]);
+const SESSION_WITH_PILOT_FEATURES = 'application/json; include=pilot-features';
 const EmailSchema = schemas_string({ error: 'Enter your email address.' })
     .trim()
     .email('Enter a valid email address.')
@@ -17277,8 +17279,11 @@ const BillingSummarySchema = object({
     customerLinked: schemas_boolean(),
     organizationId: schemas_string().uuid(),
     plan: schemas_string().trim().min(1).max(64),
+    portalAvailable: literal(true).optional(),
     subscriptionLinked: schemas_boolean(),
 })
+    .strict();
+const BillingPortalResponseSchema = object({ url: url({ protocol: /^https$/ }) })
     .strict();
 const CreateCheckoutRequestSchema = object({ tier: BillingTierSchema })
     .strict();
@@ -17502,7 +17507,125 @@ function acceptedReportIncludes(accept) {
         .filter((part) => part !== ''));
 }
 //# sourceMappingURL=ai-analysis.js.map
+;// CONCATENATED MODULE: ../shared/dist/performance-benchmark.js
+
+const benchmarkKey = schemas_string()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    .max(63);
+const milliseconds = schemas_number().nonnegative().max(600_000);
+const headerName = schemas_string().regex(/^[a-zA-Z0-9-]{1,64}$/);
+const metricName = schemas_string().regex(/^[a-zA-Z0-9_.-]{1,64}$/);
+const HttpBenchmarkConfigSchema = object({
+    name: benchmarkKey,
+    environment: benchmarkKey,
+    origin: schemas_string().refine((value) => {
+        try {
+            const url = new URL(value);
+            return (['https:', 'http:'].includes(url.protocol) &&
+                (value === url.origin || value === `${url.origin}/`));
+        }
+        catch {
+            return false;
+        }
+    }, 'Use an HTTP or HTTPS origin without credentials or a path.'),
+    paths: array(schemas_string()
+        .max(2048)
+        .regex(/^\/(?!\/)[^\\?#\s]*$/))
+        .min(1)
+        .max(20)
+        .refine((paths) => new Set(paths).size === paths.length, 'Paths must be unique.'),
+    timeoutMs: schemas_number().int().min(100).max(30_000).default(10_000),
+    cache: object({ header: headerName, expected: metricName })
+        .strict()
+        .optional(),
+    serverTiming: metricName.optional(),
+    targetMs: milliseconds.optional(),
+    revision: benchmarkKey.default('v1'),
+})
+    .strict();
+const HttpBenchmarkSampleSchema = object({
+    path: schemas_string().max(2048),
+    status: schemas_number().int().min(100).max(599).optional(),
+    ttfbMs: milliseconds.optional(),
+    serverMs: milliseconds.optional(),
+    cacheMatched: schemas_boolean().optional(),
+    error: schemas_enum([
+        'request_failed',
+        'timeout',
+        'http_status',
+        'cache_mismatch',
+        'server_timing_missing',
+    ])
+        .optional(),
+})
+    .strict();
+const HttpBenchmarkReportSchema = object({
+    config: HttpBenchmarkConfigSchema,
+    samples: array(HttpBenchmarkSampleSchema).min(1).max(20),
+})
+    .strict()
+    .refine(({ config, samples }) => config.paths.length === samples.length &&
+    config.paths.every((path, index) => path === samples[index]?.path), 'Samples must match the configured paths in order.');
+function benchmarkProtocol(config) {
+    return JSON.stringify([
+        config.name,
+        config.environment,
+        new URL(config.origin).origin,
+        config.paths,
+        config.timeoutMs,
+        config.cache?.header.toLowerCase(),
+        config.cache?.expected.toLowerCase(),
+        config.serverTiming,
+        config.revision,
+    ]);
+}
+const ProjectBenchmarksSchema = object({
+    canPin: schemas_boolean(),
+    runs: array(object({
+        id: schemas_string().uuid(),
+        createdAt: schemas_string(),
+        commitSha: schemas_string().nullable(),
+        protocol: schemas_string(),
+        report: HttpBenchmarkReportSchema,
+    })),
+    baselines: array(object({
+        id: schemas_string().uuid(),
+        createdAt: schemas_string(),
+        protocol: schemas_string(),
+        medianMs: milliseconds,
+    })),
+});
+function summarizeBenchmark(report) {
+    const { config, samples } = report;
+    const values = samples.flatMap((sample) => {
+        const value = config.serverTiming ? sample.serverMs : sample.ttfbMs;
+        return sample.error === undefined &&
+            sample.status !== undefined &&
+            sample.status >= 200 &&
+            sample.status < 300 &&
+            (!config.cache || sample.cacheMatched === true) &&
+            value !== undefined
+            ? [value]
+            : [];
+    });
+    if (values.length !== config.paths.length)
+        return { valid: values.length };
+    values.sort((left, right) => left - right);
+    const midpoint = Math.floor(values.length / 2);
+    const medianMs = values.length % 2
+        ? values[midpoint]
+        : (values[midpoint - 1] + values[midpoint]) / 2;
+    return {
+        valid: values.length,
+        minMs: values[0],
+        maxMs: values.at(-1),
+        medianMs,
+        meetsTarget: config.targetMs === undefined ? undefined : medianMs < config.targetMs,
+    };
+}
+//# sourceMappingURL=performance-benchmark.js.map
 ;// CONCATENATED MODULE: ../shared/dist/contract.js
+
 
 
 
@@ -17607,6 +17730,7 @@ const contract_FailOnSchema = object({
     // the field on the wire, where a backend deployed before regression mode
     // rejects it as an unknown key. Absent means absolute.
     mode: FailOnModeSchema.optional(),
+    onMissingBaseline: literal('pass').optional(),
     requireCompleteCoverage: literal(true).optional(),
 })
     .strict();
@@ -17628,6 +17752,11 @@ const CiStepSettingsSchema = object({
     ignore: schemas_string().regex(/^[a-f0-9]{64}$/),
 })
     .strict();
+const SiteKeySchema = schemas_string()
+    .trim()
+    .min(1)
+    .max(63)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 const RequestedConfigSchema = object({
     bundle: BundleIdSchema,
     failOn: contract_FailOnSchema,
@@ -17637,7 +17766,9 @@ const RequestedConfigSchema = object({
     // it is not the project's default branch. Set by the server from the
     // request's top-level `baselineBranch`; absent means the default branch.
     baselineBranch: BranchNameSchema.optional(),
+    siteKey: SiteKeySchema.optional(),
     ciStep: CiStepSettingsSchema.optional(),
+    httpBenchmark: literal(true).optional(),
 })
     .strict();
 const DENY_REASONS = [
@@ -17769,6 +17900,7 @@ const CheckResultSchema = object({
     checkId: schemas_string().trim().min(1),
     score: schemas_number().min(0).max(100).optional(),
     issues: array(IssueSchema),
+    httpBenchmark: HttpBenchmarkReportSchema.optional(),
 })
     .strict();
 const ReportRequestSchema = object({
@@ -18661,12 +18793,10 @@ function exceeded(severity, count, maximum, regression) {
  * than to everything on the page (QG-P2-04). Absolute counts are still reported;
  * they simply stop deciding the verdict.
  *
- * With no comparison, severity thresholds do not fail a regression run. `diffScan` reports no new findings
- * when it had no usable baseline, and that is the safe direction: nothing can be
- * shown to have got worse without evidence of what came before, so the build is
- * not failed over a backlog this change cannot be shown to have created.
+ * The caller supplies the required baseline branch for pull request runs.
+ * Baseline-producing runs can still report with no prior comparison.
  */
-function evaluateGate(results, failOn = DEFAULT_FAIL_ON, diff) {
+function evaluateGate(results, failOn = DEFAULT_FAIL_ON, diff, requiredBaselineBranch) {
     if (results.length === 0) {
         throw new TypeError('Gate evaluation requires at least one check result');
     }
@@ -18685,6 +18815,12 @@ function evaluateGate(results, failOn = DEFAULT_FAIL_ON, diff) {
             : diff.newIssueCounts
         : issueCounts;
     const failures = [];
+    if (regression &&
+        diff?.comparedToBaseline === false &&
+        requiredBaselineBranch !== undefined &&
+        failOn.onMissingBaseline !== 'pass') {
+        failures.push(`Needs baseline: add a push trigger on ${requiredBaselineBranch.replace(/\s+/g, ' ')} and scan the same page and bundle`);
+    }
     if (gated.critical > failOn.maxCritical) {
         failures.push(exceeded('critical', gated.critical, failOn.maxCritical, regression));
     }
@@ -18842,7 +18978,7 @@ const ApiKeyMetadataSchema = object({
     createdAt: schemas_string().datetime(),
     id: schemas_string().uuid(),
     name: schemas_string().trim().min(1).max(120),
-    prefix: schemas_string().regex(/^qg_live_[0-9a-f]{4}$/),
+    prefix: schemas_string().regex(/^qg_live_(?:[0-9a-f]{4}|[0-9a-f]{12})$/),
     revokedAt: schemas_string().datetime().nullable(),
 })
     .strict();
@@ -18885,7 +19021,8 @@ const CreateApiKeyRequestSchema = object({ name: schemas_string().trim().min(1).
     .strict();
 const CreateApiKeyResponseSchema = object({
     key: ApiKeyMetadataSchema,
-    secret: schemas_string().regex(/^qg_live_[0-9a-f]{4}_[A-Za-z0-9_-]{43}$/),
+    secret: schemas_string()
+        .regex(/^qg_live_(?:[0-9a-f]{4}|[0-9a-f]{12})_[A-Za-z0-9_-]{43}$/),
 })
     .strict();
 const PROJECT_ERROR_CODES = [
@@ -19194,11 +19331,23 @@ const ProjectIdentitySchema = object({
     repo: RepositoryPathSchema,
 })
     .strict();
+const RunFindingsComparisonSchema = object({
+    newFindings: record(schemas_string(), array(schemas_number().int().nonnegative())),
+    fixedFindings: array(object({
+        checkId: schemas_string(),
+        fingerprint: schemas_string(),
+        issue: IssueSchema,
+    })
+        .strict()),
+})
+    .strict();
+const RUN_DETAIL_WITH_COMPARISON = 'application/json; include=regression-comparison';
 const RunDetailSchema = object({
     analysis: RunAiAnalysisSchema.optional(),
     branch: schemas_string().nullable(),
     bundle: BundleIdSchema.nullable(),
     commitSha: schemas_string().nullable(),
+    comparison: RunFindingsComparisonSchema.optional(),
     createdAt: schemas_string().datetime(),
     errorKind: schemas_string().nullable(),
     executionMode: ExecutionModeSchema.default('customer_ci'),
@@ -19941,6 +20090,8 @@ const CreateSeoSavedFilterRequestSchema = object({
 
 
 
+
+
 //# sourceMappingURL=index.js.map
 ;// CONCATENATED MODULE: ../reporting/dist/html-report.js
 
@@ -20055,7 +20206,7 @@ function reportTime(value) {
     }).format(timestamp);
     return `<div><dt>Run time</dt><dd><time datetime="${escapeAttribute(value)}">${escapeText(displayTime)} UTC</time></dd></div>`;
 }
-function findingHtml(result, analysis) {
+function findingHtml(result, analysis, newFindings) {
     const groups = SEVERITIES.flatMap((severity) => {
         const issues = result.issues.filter((issue) => issue.severity === severity);
         if (issues.length === 0)
@@ -20073,8 +20224,11 @@ function findingHtml(result, analysis) {
             const fix = suggestion
                 ? `<aside class="ai-fix"><strong>Suggested fix · human review required</strong><p>${escapeText(suggestion.explanation)}</p><p>${escapeText(suggestion.fix)}</p>${suggestion.code ? `<pre><code>${escapeText(suggestion.code)}</code></pre>` : ''}</aside>`
                 : '';
+            const classification = newFindings
+                ? `<span class="severity-label">${newFindings.has(issue) ? 'New' : 'Existing'}</span>`
+                : '';
             return `<article class="finding finding--${severity}">
-<div class="finding-heading"><span class="severity-label">${titleCase(severity)}</span><h4>${escapeText(issue.ruleId)}</h4></div>
+<div class="finding-heading"><span class="severity-label">${titleCase(severity)}</span>${classification}<h4>${escapeText(issue.ruleId)}</h4></div>
 <p>${escapeText(issue.message)}</p>
 <div class="finding-field"><span>Scanned URL</span><a href="${escapeAttribute(issueUrl)}" target="_blank" rel="noopener noreferrer">${escapeText(issueUrl)}</a></div>
 ${selector}${guidance}${fix}
@@ -20208,10 +20362,19 @@ function renderHtmlReport(input, theme = HTML_REPORT_DEFAULT_THEME, options = {}
     const findingsNote = options.profile === 'pdf-summary' && findingCount > PDF_REPORT_FINDING_LIMIT
         ? `<p class="findings-note">Showing the top ${PDF_REPORT_FINDING_LIMIT} of ${findingCount} issues</p>`
         : '';
+    const comparison = input.comparison;
+    const newFindings = comparison
+        ? new Set(input.results.flatMap(({ checkId, issues }) => issues.filter((_, index) => comparison.newFindings[checkId]?.includes(index))))
+        : undefined;
+    // Shared reports summarize fixed findings without disclosing baseline URLs
+    // or finding details from another run.
+    const comparisonNote = newFindings && comparison
+        ? `<p class="findings-note">Since the baseline: ${newFindings.size} new · ${findingCount - newFindings.size} existing · ${comparison.fixedFindings.length} fixed.</p>`
+        : '';
     const findings = findingCount === 0
         ? '<section class="check-section" aria-labelledby="findings-empty"><h2 id="findings-empty">Findings</h2><p class="empty-state">No issues recorded</p></section>'
         : renderedResults
-            .map((result) => findingHtml(result, input.analysis))
+            .map((result) => findingHtml(result, input.analysis, newFindings))
             .join('\n');
     const brand = `<div class="brand">${brandHtml(checkedTheme, options.whiteLabel === true)}</div>`;
     const title = `<h1>${escapeText(input.project.repo)}</h1>
@@ -20328,7 +20491,7 @@ ${sharedView ? `${gateDecision}\n${scorePanel}` : `${scorePanel}\n${gateDecision
 <h2 id="severity-heading">Severity overview</h2>
 <dl class="severity-grid">${SEVERITIES.map((severity) => `<div><dt>${titleCase(severity)}</dt><dd>${input.summary.issueCounts[severity]}</dd></div>`).join('')}</dl>
 </section>
-${input.analysis ? aiReviewHtml(input.analysis, options.profile === 'pdf-summary') + '\n' : ''}<section class="findings-section" aria-labelledby="findings-heading"><h2 id="findings-heading">Complete findings</h2>${findingsNote}${findings}</section>
+${input.analysis ? aiReviewHtml(input.analysis, options.profile === 'pdf-summary') + '\n' : ''}<section class="findings-section" aria-labelledby="findings-heading"><h2 id="findings-heading">Complete findings</h2>${comparisonNote}${findingsNote}${findings}</section>
 
 </main>
 <footer class="report-footer">
@@ -20782,12 +20945,17 @@ function shortenCommentSelector(selector) {
 // breaks what escaping does not reliably stop on GitHub, namely `@` mentions,
 // `#` references, and bare URLs that would autolink.
 const MARKDOWN_SPECIAL = /[\\`*_{}[\]()<>+!|~-]/g;
-function plainText(value) {
+function plainText(value, specialCharacters = MARKDOWN_SPECIAL) {
     return value
-        .replace(MARKDOWN_SPECIAL, (character) => `\\${character}`)
+        .replace(specialCharacters, (character) => `\\${character}`)
         .replace(/[@#]/g, (character) => `${character}\u200b`)
         .replace(/(https?):\/\//gi, '$1:\u200b//')
         .replace(/\bwww\./gi, 'www\u200b.');
+}
+function formatGateFailure(value) {
+    // Brackets and backticks are escaped, so parentheses can stay readable in
+    // the familiar threshold text: "2 critical issues (max 0)".
+    return plainText(scrubText(value).replace(/\s+/g, ' ').trim(), /[\\`*_{}[\]<>+!|~-]/g);
 }
 /**
  * A finding's message as one safe line. Backtick spans in the engine's messages
@@ -20916,7 +21084,12 @@ function usageLine(input) {
     }
     const filled = Math.round((used / limit) * 10);
     const bar = `${'█'.repeat(filled)}${'░'.repeat(10 - filled)}`;
-    return `**Monthly usage** \`${bar}\` ${used.toLocaleString('en-US')} / ${limit.toLocaleString('en-US')} runs`;
+    const warning = used >= limit
+        ? ' · **Monthly scan allowance used**'
+        : used / limit >= 0.8
+            ? ' · **At least 80% of the monthly scan allowance used**'
+            : '';
+    return `**Monthly usage** \`${bar}\` ${used.toLocaleString('en-US')} / ${limit.toLocaleString('en-US')} runs${warning}`;
 }
 function severityTable(verdict, failOn, diff) {
     const { issueCounts } = verdict;
@@ -21049,7 +21222,7 @@ function decisionLine(verdict, presentation, diff) {
             : `${issueTotal.toLocaleString('en-US')} automated ${presentation.noun} ${issueTotal === 1 ? 'issue' : 'issues'} found.`;
         return `> ✅ ${finding} This gate is within its configured limits.`;
     }
-    return `> ❌ ${verdict.failReason ?? 'Configured limits were exceeded.'}`;
+    return `> ❌ ${formatGateFailure(verdict.failReason ?? 'Configured limits were exceeded.')}`;
 }
 const HEADER_NAMES = {
     'strict-transport-security': 'HSTS',
@@ -21337,7 +21510,7 @@ function renderMultiBody(entries, flavor, target, combined, durationMs) {
                 : `> ❌ ${failedCount} of ${entries.length} pages exceeded the configured limits.`
             : combined.passed
                 ? `> ✅ The findings of all ${entries.length} pages together are within the configured limits.`
-                : `> ❌ All ${entries.length} pages together: ${combined.failReason ?? 'configured limits were exceeded.'}`,
+                : `> ❌ All ${entries.length} pages together: ${formatGateFailure(combined.failReason ?? 'configured limits were exceeded.')}`,
         '',
         '| Page | Result | 🔴 | 🟠 | 🟡 | 🔵 |',
         '| --- | :---: | ---: | ---: | ---: | ---: |',

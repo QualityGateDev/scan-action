@@ -64,6 +64,7 @@ so the action can post its comment.
 | `comment`      | `true`                 | Create or update the QualityGate pull request comment.                                               |
 | `fail_on_new`  | `false`                | `true` counts the `fail_on` limits against new findings only, like `regression`.                     |
 | `baseline_branch` | default branch      | Branch regression mode compares with. Set it on that branch's push runs too.                         |
+| `site_key`     | none                 | Stable name for one site in a multi-site project. Use it on baseline and PR runs. |
 | `ignore`       | none                   | Runtime URL or message patterns, or `rule:<id>` and `rule:<id>@<url-glob>` for any check.               |
 | `budgets`      | none                   | Experimental lab budgets for `perf`, such as `lcp=2500,cls=0.1,tbt=200`.                             |
 | `perf_form_factor` | `mobile`           | `mobile`, `desktop` or `both` for `perf`.                                                            |
@@ -101,9 +102,11 @@ directory anywhere in the path. See the [Bitbucket pipe guide](https://qualityga
 QualityGate fails closed: a denied authorization, an unreachable service, a scan
 error, an upload error, or a failed gate all fail the step. The pass or fail
 decision is computed by QualityGate from the uploaded findings, never by the
-runner. Your source code and screenshots never leave your CI; page text is
-uploaded only for the `geo` and `seo-deep` bundles, analysed in memory, and not
-stored.
+runner. Web scans in CI upload findings. The `geo` and `seo-deep` bundles also
+send page text for in-memory analysis. In a QualityGate cloud scan, the hosted
+runner visits your page. If you enable AI reviews, the configured model provider
+can receive the page URL, sampled text and images, and scan findings to suggest
+fixes. The paid AI review uses OpenAI.
 
 `pull_request_target` is intentionally unsupported, because combining its
 privileged context with untrusted pull request code can expose repository

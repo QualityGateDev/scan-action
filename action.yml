@@ -28,6 +28,12 @@ inputs:
   baseline_branch:
     description: Branch regression mode compares with, when it is not the default branch. Set it on that branch's push runs too, so they record its baseline.
     required: false
+  on_missing_baseline:
+    description: Set 'pass' to allow a regression-mode pull request to pass before the first baseline is recorded. Defaults to 'fail'.
+    required: false
+  site_key:
+    description: Stable name for one site in a multi-site project. Use the same key on baseline and pull request runs across preview hosts.
+    required: false
   ignore:
     description: >-
       Request URLs or messages the full-runtime bundle's runtime errors check
