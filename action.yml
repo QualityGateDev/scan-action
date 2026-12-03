@@ -83,6 +83,9 @@ inputs:
   repository_security_composer_lock:
     description: Scope the dependency inventory to this workspace-relative composer.lock and its sibling composer.json. Requires repository_security.
     required: false
+  repository_security_gate_timeout:
+    description: Require a passing repository security policy. Wait this many seconds (1 to 600) after inventory upload. Requires repository_security.
+    required: false
 
 outputs:
   report_path:
