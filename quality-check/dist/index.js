@@ -20060,7 +20060,18 @@ const CreateSeoSavedFilterRequestSchema = object({
 })
     .strict();
 //# sourceMappingURL=seo-audit-report.js.map
+;// CONCATENATED MODULE: ../shared/dist/security-finding.js
+
+const SecurityDependencyPathSchema = object({
+    manifestPath: schemas_string(),
+    directness: schemas_enum(['direct', 'transitive', 'unknown']),
+    workspace: schemas_string().nullable(),
+    path: array(object({ name: schemas_string(), version: schemas_string().nullable() })),
+    status: schemas_enum(['available', 'unavailable', 'search_limit']),
+});
+//# sourceMappingURL=security-finding.js.map
 ;// CONCATENATED MODULE: ../shared/dist/index.js
+
 
 
 

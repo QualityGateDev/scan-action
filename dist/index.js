@@ -214971,7 +214971,18 @@ function isLoopbackHostname(hostname) {
         /^127(?:\.\d{1,3}){3}$/.test(host));
 }
 //# sourceMappingURL=loopback.js.map
+;// CONCATENATED MODULE: ../shared/dist/security-finding.js
+
+const SecurityDependencyPathSchema = object({
+    manifestPath: schemas_string(),
+    directness: schemas_enum(['direct', 'transitive', 'unknown']),
+    workspace: schemas_string().nullable(),
+    path: array(object({ name: schemas_string(), version: schemas_string().nullable() })),
+    status: schemas_enum(['available', 'unavailable', 'search_limit']),
+});
+//# sourceMappingURL=security-finding.js.map
 ;// CONCATENATED MODULE: ../shared/dist/index.js
+
 
 
 
@@ -222536,6 +222547,7 @@ const DependencyOccurrenceSchema = strictObject({
     directness: schemas_enum(['direct', 'transitive', 'unknown']),
     scope: schemas_enum(['runtime', 'development', 'test', 'optional', 'unknown']),
     evidence: schemas_enum(['lockfile', 'manifest', 'sbom', 'resolved_graph']),
+    directWorkspace: RootPathSchema.optional(),
 })
     .superRefine((dependency, context) => {
     if (dependency.versionStatus === 'resolved' && !dependency.exactVersion) {
@@ -222548,6 +222560,12 @@ const DependencyOccurrenceSchema = strictObject({
         context.addIssue({
             code: 'custom',
             message: 'Unresolved dependency cannot have exactVersion',
+        });
+    }
+    if (dependency.directWorkspace && dependency.directness !== 'direct') {
+        context.addIssue({
+            code: 'custom',
+            message: 'A declaring workspace requires a direct dependency',
         });
     }
 });
@@ -223644,6 +223662,7 @@ function parsePnpmLock(source, input) {
     }
     for (const [path, entry] of importers) {
         const row = mapping(entry);
+        const workspace = RootPathSchema.safeParse(external_node_path_.posix.join(input.root, path));
         for (const [group, scope] of Object.entries(groups)) {
             for (const [name, descriptor] of Object.entries(optionalMapping(row[group]))) {
                 const ref = passive_inventory_object(descriptor)?.version;
@@ -223661,6 +223680,10 @@ function parsePnpmLock(source, input) {
                     continue;
                 }
                 node.direct = true;
+                if (workspace.success &&
+                    (!node.directWorkspace || workspace.data < node.directWorkspace)) {
+                    node.directWorkspace = workspace.data;
+                }
                 visit(node, scope);
             }
         }
@@ -223692,6 +223715,9 @@ function parsePnpmLock(source, input) {
             directness: node.direct ? 'direct' : 'transitive',
             scope: node.scope,
             evidence: 'lockfile',
+            ...(node.directWorkspace
+                ? { directWorkspace: node.directWorkspace }
+                : {}),
         });
         for (const [child, optional] of node.children) {
             edges.push({
@@ -223705,7 +223731,7 @@ function parsePnpmLock(source, input) {
     }
     return {
         importerPaths,
-        inventory: passive_inventory_finalize(scanId, root, manifestPath, 'pnpm-lock-v9-1', dependencies, edges, [...missing]),
+        inventory: passive_inventory_finalize(scanId, root, manifestPath, 'pnpm-lock-v9-2', dependencies, edges, [...missing]),
     };
 }
 //# sourceMappingURL=pnpm-lock.js.map
