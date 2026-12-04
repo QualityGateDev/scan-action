@@ -222935,10 +222935,16 @@ const ScopeSchema = strictObject({
     profileId: schemas_string().min(1).max(200),
     scannerId: schemas_string().min(1).max(200),
     adapterVersion: schemas_string().min(1).max(200),
-    engineDigest: common_Sha256Schema,
-    rulesDigest: common_Sha256Schema,
+    engineDigest: common_Sha256Schema.nullable(),
+    rulesDigest: common_Sha256Schema.nullable(),
     configDigest: common_Sha256Schema,
-});
+})
+    .refine((scope) => (scope.engineDigest !== null && scope.rulesDigest !== null) ||
+    // The built-in passive inventory parser has no separate engine or rules artifact.
+    (scope.scannerId === 'passive_sca' &&
+        scope.profileId === 'sca_passive' &&
+        scope.engineDigest === null &&
+        scope.rulesDigest === null), 'Baseline scope requires engine and rules digests for external scanners');
 const BaselineSnapshotSchema = strictObject({
     commitSha: common_CommitShaSchema,
     coverageState: schemas_enum(['complete', 'partial', 'none']),
@@ -224085,7 +224091,8 @@ async function waitForSecurityGate(completed, options) {
 const sha256 = (value) => (0,external_node_crypto_.createHash)('sha256').update(value).digest('hex');
 const profileId = 'sca_passive';
 const scannerId = 'passive_sca';
-const adapterVersion = '1';
+// Increment when the inventory evidence produced by the adapter is incompatible.
+const adapterVersion = '2';
 const maxChunkBytes = 900_000;
 const PlanResponseSchema = strictObject({
     executions: array(strictObject({
@@ -224250,6 +224257,15 @@ async function runPassiveScaCi(options) {
     });
     if (workspace.roots.length > 100)
         throw new Error('SCA root count exceeds scan plan limit');
+    // A complete targeted inventory and a complete repository scan cover different inputs.
+    const configDigest = sha256(JSON.stringify({
+        configHash: allowed.configHash,
+        inventoryOnly: options.inventoryOnly === true,
+        composerLock: options.composerLock ?? null,
+        mavenBoms: (options.mavenBoms ?? [])
+            .map(({ root, path }) => JSON.stringify([root ?? '.', path]))
+            .sort(),
+    }));
     const tasks = workspace.roots.map((root) => ({
         taskKey: `sca_${sha256(root.root).slice(0, 32)}`,
         root: root.root,
@@ -224257,7 +224273,7 @@ async function runPassiveScaCi(options) {
         profileId,
         family: 'sca',
         adapterVersion,
-        configDigest: allowed.configHash,
+        configDigest,
     }));
     const packed = new Map(workspace.roots.map((root) => [root.root, inventoryChunks(root)]));
     const totalBytes = [...packed.values()]
@@ -224455,6 +224471,22 @@ function readActionInputs(environment = process.env) {
 
 ;// CONCATENATED MODULE: ./src/context.ts
 
+function readPullRequestEvent(path) {
+    return JSON.parse((0,external_node_fs_.readFileSync)(path, 'utf8'));
+}
+function readGitHubPullRequestBaseSha(environment) {
+    const path = environment.GITHUB_EVENT_PATH;
+    if (environment.GITHUB_EVENT_NAME !== 'pull_request' || !path)
+        return;
+    try {
+        const sha = readPullRequestEvent(path)?.pull_request?.base?.sha;
+        if (typeof sha === 'string' && /^[a-f0-9]{40,64}$/i.test(sha))
+            return sha;
+    }
+    catch {
+        // Keep scanning when the provider event cannot supply comparison evidence.
+    }
+}
 function requiredEnvironment(environment, name) {
     const value = environment[name]?.trim();
     if (!value)
@@ -224481,7 +224513,7 @@ function readGitHubBenchmarkContext(environment = process.env) {
         ...(event === 'schedule' ? { trigger: 'scheduled' } : {}),
     };
 }
-function readGitHubPullRequestContext(environment = process.env, readEvent = (path) => JSON.parse((0,external_node_fs_.readFileSync)(path, 'utf8'))) {
+function readGitHubPullRequestContext(environment = process.env, readEvent = readPullRequestEvent) {
     const event = requiredEnvironment(environment, 'GITHUB_EVENT_NAME');
     // A push run reports the branch it ran on, which is what makes it usable as a
     // baseline: the backend promotes a run only when its branch is the project's
@@ -224613,6 +224645,7 @@ async function publishHttpBenchmark(result, summaryPath = process.env.GITHUB_STE
 
 
 
+
 function repository_security_required(environment, name) {
     const value = environment[name]?.trim();
     if (!value)
@@ -224649,6 +224682,7 @@ async function runRepositorySecurity(prepared, options = {}) {
         (prepared.context.repo !== repo || prepared.context.commitSha !== commitSha)) {
         throw new Error('GitHub repository context changed before security scanning.');
     }
+    const baseSha = readGitHubPullRequestBaseSha(environment);
     return (options.scan ?? runPassiveScaCi)({
         workspace: repository_security_required(environment, 'GITHUB_WORKSPACE'),
         apiBaseUrl: options.apiBaseUrl,
@@ -224670,6 +224704,7 @@ async function runRepositorySecurity(prepared, options = {}) {
             provider: 'github',
             repo,
             commitSha,
+            ...(baseSha ? { baseSha } : {}),
             branch,
             trigger: event === 'schedule' ? 'scheduled' : 'ci',
             idempotencyKey: stableIdempotencyKey(`${repo}\0${commitSha}\0${branch}\0${runId}\0${attempt}\0sca_passive`),
