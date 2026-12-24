@@ -44,12 +44,14 @@ Chromium on your runner, and posts one comment with the findings and the
 decision. The step fails when the gate is exceeded, by default on any critical
 or serious finding.
 
-Connected repositories need no secret: `id-token: write` lets GitHub sign a
-short-lived token proving which repository is asking. To use an API key instead,
-create one on the project card, store it as `QUALITYGATE_API_KEY`, and pass it
-with `api_key: ${{ secrets.QUALITYGATE_API_KEY }}`. Without the GitHub App, also
-grant `pull-requests: write` and set `env: GITHUB_TOKEN: ${{ github.token }}`
-so the action can post its comment.
+GitHub projects are connected through the QualityGate GitHub App, and connected
+repositories need no secret: `id-token: write` lets GitHub sign a short-lived
+token proving which repository is asking. When a workflow cannot grant
+`id-token: write`, create an API key on the project card, store it as
+`QUALITYGATE_API_KEY`, and pass it with
+`api_key: ${{ secrets.QUALITYGATE_API_KEY }}`. The App posts the comment; to let
+the action post it when the App cannot, also grant `pull-requests: write` and
+set `env: GITHUB_TOKEN: ${{ github.token }}`.
 
 ## Inputs
 

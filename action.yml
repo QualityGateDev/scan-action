@@ -12,6 +12,13 @@ inputs:
   http_benchmark:
     description: JSON configuration for an HTTP performance benchmark. Run in its own step without a browser or a preview URL.
     required: false
+  seo_gate:
+    description: Start a Website Audit and enforce its enabled quality gates. Requires the configured website URL, a project API key, and id-token write. Use in its own step.
+    required: false
+    default: 'false'
+  seo_gate_timeout:
+    description: Maximum time in seconds to start the Website Audit and wait for its verdict (1 to 600). Defaults to 300 when seo_gate is enabled.
+    required: false
   bundle:
     description: Check bundle (a11y, ada, seo, security, links, full, full-runtime, perf, geo, seo-deep, or secrets-exposure). perf runs Lighthouse and installs it on first use; geo and seo-deep are analysed by the QualityGate service on paid plans.
     required: false
@@ -33,6 +40,9 @@ inputs:
     required: false
   on_missing_baseline:
     description: Set 'pass' to allow a regression-mode pull request to pass before the first baseline is recorded. Defaults to 'fail'.
+    required: false
+  on_quota_exceeded:
+    description: Set 'fail' to fail the step when the run allowance is used up. Defaults to 'pass', with a warning that nothing was checked. A step with repository_security always fails.
     required: false
   site_key:
     description: Stable name for one site in a multi-site project. Use the same key on baseline and pull request runs across preview hosts.
