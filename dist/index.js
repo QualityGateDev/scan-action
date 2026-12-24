@@ -217602,8 +217602,8 @@ class ResultUploadError extends Error {
 class ResultRejectedError extends ResultUploadError {
     status;
     reason;
-    constructor(status, reason) {
-        super(`QualityGate rejected the results (HTTP ${status}${reason ? `, ${reason}` : ''}).`);
+    constructor(status, reason, advice = '') {
+        super(`QualityGate rejected the results (HTTP ${status}${reason ? `, ${reason}` : ''}).${advice}`);
         this.status = status;
         this.reason = reason;
         this.name = 'ResultRejectedError';
@@ -217640,6 +217640,18 @@ async function postResult(path, payload, uploadToken, options, accept) {
     }
     return { payload: responsePayload, status: response.status };
 }
+/** Names the rule to act on first, since one rule usually fills the report. */
+function tooLargeAdvice(results) {
+    const counts = new Map();
+    for (const { ruleId } of results.flatMap(({ issues }) => issues)) {
+        counts.set(ruleId, (counts.get(ruleId) ?? 0) + 1);
+    }
+    const [largest] = [...counts].sort(([, a], [, b]) => b - a);
+    if (!largest)
+        return '';
+    const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
+    return ` The page has too many findings to upload: ${total}, of which ${largest[1]} are '${largest[0]}'. Fix or ignore that rule, then run again.`;
+}
 async function uploadReport(credentials, results, options = {}, collected, ignoredAnalysisRules) {
     const request = ReportRequestSchema.parse({
         results,
@@ -217650,7 +217662,7 @@ async function uploadReport(credentials, results, options = {}, collected, ignor
     const parsed = ReportResponseSchema.safeParse(response.payload);
     if (!parsed.success && REJECTED_UPLOAD_STATUSES.has(response.status)) {
         const error = response.payload?.error;
-        throw new ResultRejectedError(response.status, typeof error === 'string' ? error : undefined);
+        throw new ResultRejectedError(response.status, typeof error === 'string' ? error : undefined, response.status === 413 ? tooLargeAdvice(results) : '');
     }
     if (!parsed.success) {
         throw new ResultUploadError(`QualityGate report returned HTTP ${response.status} with an invalid response.`, { cause: parsed.error });
